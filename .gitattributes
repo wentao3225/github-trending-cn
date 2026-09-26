@@ -1,0 +1,2 @@
+# 统一换行符为 LF，避免 Windows 提交后其他人 clone 出现 CRLF 差异
+* text=auto eol=lf

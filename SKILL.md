@@ -1,17 +1,20 @@
 ---
 name: github-trending-cn
 description: |
-  汇总 GitHub Trending 热门仓库（今天 / 本周 / 本月），用中文解释每个项目是做什么的、
-  有什么用、值不值得关注，并按需输出成对话回复或 Markdown 报告。
+  汇总 GitHub Trending 热门仓库（今天 / 本周 / 本月），支持指定语言（如 Python / Rust / TypeScript）
+  或按语言分组展示，用中文解释每个项目是做什么的、有什么用、值不值得关注，
+  并按需输出成对话回复或 Markdown 报告。
   触发词：GitHub 热榜、GitHub 热门、github trending、今天有什么热门项目、
-  本周 star 增长、本月热门开源、开源周报、trending 汇总、今天 GitHub 上有什么好玩的。
+  本周 star 增长、本月热门开源、开源周报、trending 汇总、今天 GitHub 上有什么好玩的、
+  Python 热榜、Rust 热门、按语言看热榜。
 agent_created: true
 ---
 
 # GitHub Trending 中文汇总
 
 抓取 GitHub Trending 榜单，输出一份中文的「这些项目是什么 + 有什么用」的解读。
-默认覆盖今日榜，支持本周 / 本月；默认对话回复，按需产出 Markdown 报告。
+默认覆盖今日榜，支持本周 / 本月；可指定单一语言榜单，也可按语言分组展示；
+默认对话回复，按需产出 Markdown 报告。
 
 ## 调用方式
 
@@ -35,6 +38,14 @@ agent_created: true
 | --- | --- | --- |
 | 时间范围 | 今天 / today / daily → `today`；本周 / 这周 / week → `week`；本月 / 这个月 / month → `month` | `today` |
 | 输出形式 | 报告 / md / 文件 / 写成文档 → `report`；对话 / 直接说 / 回复 → `chat` | `chat` |
+| 语言 | 明确提到某个语言（Python / Rust / TypeScript / Go / C++ / Jupyter Notebook…）→ 作为 `--language` 传给脚本，取该语言专属榜单；只说「按语言分组 / 按语言展示」而没有指定语言 → 仍取全语言榜，在输出时按 `language` 字段分组；没提 → 全语言 | 全语言 |
+
+注意区分两种语言需求：
+
+- **指定语言**（「Python 热榜」「本周 Rust 有什么热门项目」）：调用脚本时加 `--language`，
+  拿到的是该语言榜单，条目排名是该语言榜内的排名，不要写成全站排名。
+- **按语言分组**（「本周 GitHub 热门按语言展示」）：正常抓全语言榜，输出时按每条仓库的
+  `language` 字段分组（`language` 为空的归入「其他 / 未标注语言」），组内保持榜单原有顺序。
 
 识别不到就用默认，不要为了确认参数反复追问。
 
@@ -53,20 +64,26 @@ agent_created: true
 运行取数脚本：
 
 ```bash
-"<PYTHON_BIN>" "<SKILL_DIR>/scripts/fetch_trending.py" <today|week|month> [-v]
+"<PYTHON_BIN>" "<SKILL_DIR>/scripts/fetch_trending.py" <today|week|month> [--language <lang>] [-v]
 ```
 
 - 脚本纯标准库实现，不需要安装任何依赖。
-- 结果是一份 JSON：`{ok, since, period_cn, fetched_at, source_url, proxy, count, repos[]}`。
+- 结果是一份 JSON：`{ok, since, period_cn, language, language_slug, fetched_at, source_url, proxy, count, repos[]}`。
 - `repos[]` 每项含 `rank / repo / url / description / language / stars / forks / period_stars`。
+- 指定语言时加 `--language <lang>`（如 `--language python`、`--language "Jupyter Notebook"`），
+  脚本会请求 `https://github.com/trending/<language>?since=...`，只返回该语言的榜单；
+  `language` 字段为请求的语言（未指定时为空字符串，表示全语言榜）。
 - 加 `-v` 会把代理探测过程打到 stderr，只在排查网络问题时才用。
 - 需要落盘时加 `--out <文件路径>`，只在确实要复用数据时才用。
 - **不加 `--limit` 时返回该周期的全部条目**（今日榜约 15 个、本周约 18 个、本月约 23 个，
   数量随周期变化，不存在固定 10 条的限制）。只有用户明确说「只看前 N 个」时才加 `--limit N`。
 
-**返回 `ok=false` 时**（退出码 2）：说明所有通道都没连上 GitHub。此时不要编造榜单，
-直接把 JSON 里的 `error` / `tried` 摘要告诉用户，并提示「打开代理后重试」。
-如果用户开了代理仍失败，用 `--proxy http://127.0.0.1:<端口>` 手动指定。
+**返回 `ok=false` 时**（退出码 2）：不要编造榜单，直接把 JSON 里的 `error` 摘要告诉用户：
+
+- 语言相关错误（如未找到该语言、该语言本期没有条目）：提示用户确认语言名是否正确，
+  常见写法有 `python` / `rust` / `c++` / `jupyter-notebook`，必要时改用英文语言名重试。
+- 网络相关错误：说明所有通道都没连上 GitHub，附上 `tried` 摘要并提示「打开代理后重试」；
+  如果用户开了代理仍失败，用 `--proxy http://127.0.0.1:<端口>` 手动指定。
 
 ### 2. 写中文解读
 
@@ -95,6 +112,8 @@ agent_created: true
 
 - **前 5 名**：每个写「是什么」+「有什么用」两段，各 1~2 句。
 - **第 6 名往后**：每个一行，把「是什么 + 有什么用」压缩成一句话。
+- **按语言分组输出时**：仍对每个仓库做中文解读；「前 5 名详细」指每个语言分组内的前 5 名，
+  其余压缩成一句话，并保持组内原有榜单顺序。
 
 ### 3. 输出
 
@@ -118,13 +137,18 @@ agent_created: true
 ```
 
 - 数字一律取自脚本 JSON，**不要凭记忆改写或补全**。
+- 指定语言时，标题写明语言，如 `## GitHub Trending · Python · 本周榜（2026-09-26）`，
+  并注明是该语言榜单，排名为该语言榜内排名。
+- 用户要求按语言分组时，用 `### <语言>（N 个）` 分节，节内保持榜单原有顺序；
+  `language` 为空的仓库归入「其他 / 未标注语言」。
 - 「一句话观察」用 2~4 句总结整体趋势：什么领域扎堆、有没有共同主题、
   有没有值得普通人（而非专业开发者）关注的。
 - 结尾可以给一句可选的推荐（如「如果只想点开一个，就看第 X 个」），有判断力比客套好。
 
 **Markdown 报告**
 
-写到当前工作目录，文件名 `github-trending-<since>-<YYYY-MM-DD>.md`，
+写到当前工作目录，文件名 `github-trending-<since>-<YYYY-MM-DD>.md`
+（指定语言时用 `github-trending-<since>-<language>-<YYYY-MM-DD>.md`），
 然后按 `<result_presentation>` 的规则把文件呈现给用户（对话里仍给出简要摘要）。
 
 报告结构：
@@ -166,7 +190,9 @@ agent_created: true
 ……
 ```
 
-概览和榜单里的数字同样全部来自脚本输出。
+概览和榜单里的数字同样全部来自脚本输出。指定语言时在报告头部注明语言；
+按语言分组时，可在「完整榜单」前增加按语言分组的概览，或在「完整榜单」中按语言分组排列、
+在每个分组内保持原有顺序并标注该组排名。
 
 ## 边界
 
@@ -174,4 +200,6 @@ agent_created: true
 - 不做「今天涨了多少星」的历史对比：脚本只提供当前快照，没有跨天数据。
 - 用户同时要多个周期（如「今天和本周都看看」）时，分别调用脚本取两次数据，
   合并成一份输出，用二级标题区分周期，不要只取一次数据套用两个结论。
+- 用户同时要多个语言（如「Python 和 Rust 的今日热榜」）时，分别带不同的 `--language`
+  调用脚本取数据，合并成一份输出，用二级标题区分语言，不要用一次全语言榜单的数据冒充。
 - 不修改、不提交任何仓库，只读取公开页面。

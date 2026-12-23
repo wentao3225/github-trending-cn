@@ -8,7 +8,8 @@
     python fetch_trending.py today
     python fetch_trending.py week
     python fetch_trending.py month --out trend.json
-    python fetch_trending.py week --limit 5     # 可选：只要前 5 条（默认返回全部）
+    python fetch_trending.py week --limit 5          # 可选：只要前 5 条（默认返回全部）
+    python fetch_trending.py week --language python  # 可选：只看某个语言的热榜
 
 退出码：0 成功；2 抓取失败。
 失败时 stdout 仍会输出一份 JSON（ok=false），供调用方读取原因。
@@ -27,6 +28,7 @@ import sys
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 CACHE_FILE = SKILL_DIR / ".cache" / "proxy.txt"
@@ -224,6 +226,25 @@ def _read_response(sock):
     return status, body
 
 
+class HttpStatusError(OSError):
+    """HTTP 状态码非 200 时抛出。"""
+
+    def __init__(self, status: int):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+def normalize_language(raw: str) -> str:
+    """把语言名规范成 GitHub Trending 路径里使用的 slug。
+
+    'Python' -> 'python'，'Jupyter Notebook' -> 'jupyter-notebook'，
+    'C++' -> 'c%2B%2B'，'C#' -> 'c%23'。
+    """
+    s = unquote((raw or "").strip()).lower()
+    s = re.sub(r"\s+", "-", s)
+    return quote(s, safe="")
+
+
 def fetch(host: str, path: str, proxy) -> bytes:
     """抓取 https://<host><path>。proxy 为 (host, port) 或 None（直连）。"""
     # 本地代理常见 MITM（Clash/Charles 等），且抓取的是公开页面，
@@ -269,7 +290,7 @@ def fetch(host: str, path: str, proxy) -> bytes:
         status, body = _read_response(tls)
         tls.close()
         if status != 200:
-            raise OSError(f"HTTP {status}")
+            raise HttpStatusError(status)
         return body
     finally:
         if sock is not None:
@@ -358,6 +379,7 @@ def main() -> int:
                     help="today | week | month（默认 today）")
     ap.add_argument("--limit", type=int, default=0,
                     help="只保留前 N 个仓库；默认 0 表示不限制，返回该周期全部条目")
+    ap.add_argument("--language", help="只看某个语言的热榜，如 python / rust / typescript；默认全语言")
     ap.add_argument("--proxy", help="手动指定代理，如 http://127.0.0.1:7890")
     ap.add_argument("--out", help="把 JSON 写入文件（默认打印到 stdout）")
     ap.add_argument("-v", "--verbose", action="store_true", help="打印探测过程")
@@ -377,7 +399,12 @@ def main() -> int:
         return 2
 
     period_raw, period_cn = PERIOD_CN[key]
-    path = f"/trending?since={key}"
+    lang_raw = (args.language or "").strip()
+    lang_slug = normalize_language(lang_raw) if lang_raw else ""
+    if lang_slug:
+        path = f"/trending/{lang_slug}?since={key}"
+    else:
+        path = f"/trending?since={key}"
     tried = []
     repos = []
     used_proxy_label = ""
@@ -390,6 +417,15 @@ def main() -> int:
             body = fetch(HOST, path, proxy)
             page = body.decode("utf-8", "replace")
             if '<article class="Box-row"' not in page:
+                if lang_slug:
+                    emit({
+                        "ok": False,
+                        "error": f"语言 '{lang_raw}' 在{period_cn}榜单中没有条目，请确认语言名是否正确（如 python / rust / c++ / jupyter-notebook）",
+                        "language": lang_raw,
+                        "language_slug": lang_slug,
+                        "source_url": f"https://{HOST}{path}",
+                    }, args.out)
+                    return 2
                 raise OSError("返回内容不是有效的 trending 页面")
             parsed = parse_repos(page)
             if not parsed:
@@ -397,6 +433,18 @@ def main() -> int:
             repos, used_proxy_label = parsed, label
             log(f"成功：{label}，{len(parsed)} 个仓库，用时 {time.time() - started:.1f}s")
             break
+        except HttpStatusError as e:
+            if lang_slug and e.status == 404:
+                emit({
+                    "ok": False,
+                    "error": f"未找到语言 '{lang_raw}' 的 trending 榜单（HTTP 404），请确认语言名是否正确（如 python / rust / c++ / jupyter-notebook）",
+                    "language": lang_raw,
+                    "language_slug": lang_slug,
+                    "source_url": f"https://{HOST}{path}",
+                }, args.out)
+                return 2
+            tried.append({"proxy": label, "error": f"{type(e).__name__}: {e}"})
+            log(f"失败 {label} -> {type(e).__name__}: {e}")
         except Exception as e:                                   # noqa: BLE001
             tried.append({"proxy": label, "error": f"{type(e).__name__}: {e}"})
             log(f"失败 {label} -> {type(e).__name__}: {e}")
@@ -428,6 +476,8 @@ def main() -> int:
         "since": key,
         "period_raw": period_raw,
         "period_cn": period_cn,
+        "language": lang_raw,
+        "language_slug": lang_slug,
         "source_url": f"https://{HOST}{path}",
         "fetched_at": now.strftime("%Y-%m-%d %H:%M:%S %z"),
         "proxy": used_proxy_label,
